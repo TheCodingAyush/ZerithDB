@@ -71,6 +71,10 @@ export interface ZerithDBApp {
  * Throws {@link ZerithDBError} with {@link ErrorCode.SDK_INVALID_CONFIG} for any invalid field.
  */
 function validateConfig(config: ZerithDBConfig): void {
+  if (config === null || config === undefined || typeof config !== "object") {
+    throw new ZerithDBError(ErrorCode.SDK_INVALID_CONFIG, "config must be a non-null object.");
+  }
+
   if (typeof config.appId !== "string" || config.appId.trim() === "") {
     throw new ZerithDBError(
       ErrorCode.SDK_INVALID_CONFIG,
@@ -78,7 +82,7 @@ function validateConfig(config: ZerithDBConfig): void {
     );
   }
 
-  if (config.sync?.maxPeers !== undefined && config.sync.maxPeers <= 0) {
+  if (config.sync?.maxPeers !== undefined && (typeof config.sync.maxPeers !== "number" || !Number.isFinite(config.sync.maxPeers) || config.sync.maxPeers <= 0)) {
     throw new ZerithDBError(
       ErrorCode.SDK_INVALID_CONFIG,
       `config.sync.maxPeers must be greater than 0 (got ${config.sync.maxPeers}).`
@@ -97,10 +101,7 @@ function validateConfig(config: ZerithDBConfig): void {
     }
   }
 
-  if (
-    config.network?.reconnectDelay !== undefined &&
-    config.network.reconnectDelay <= 0
-  ) {
+  if (config.network?.reconnectDelay !== undefined && (typeof config.network.reconnectDelay !== "number" || !Number.isFinite(config.network.reconnectDelay) || config.network.reconnectDelay <= 0)) {
     throw new ZerithDBError(
       ErrorCode.SDK_INVALID_CONFIG,
       `config.network.reconnectDelay must be greater than 0 (got ${config.network.reconnectDelay}).`

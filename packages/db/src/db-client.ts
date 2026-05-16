@@ -285,7 +285,7 @@ export class DbClient {
     if (typeof name !== "string" || name.trim() === "") {
       throw new ZerithDBError(
         ErrorCode.DB_INIT_FAILED,
-        `collection() requires a non-empty string name (got ${JSON.stringify(name)}).`
+        `collection() requires a non-empty string name (got ${String(name)}).`
       );
     }
     if (!this.collections.has(name)) {
