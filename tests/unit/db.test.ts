@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import "fake-indexeddb/auto";
 import { DbClient } from "../../packages/db/src/db-client.js";
 import type { ZerithDBConfig } from "../../packages/core/src/index.js";
+import { ZerithDBError, ErrorCode } from "../../packages/core/src/index.js";
 
 const testConfig: ZerithDBConfig = {
   appId: "test-db-" + Math.random().toString(36).slice(2),
@@ -185,6 +186,163 @@ describe("DbClient — CollectionClient", () => {
       await col.insertMany([{ x: 1 }, { x: 2 }, { x: 3 }]);
       expect(await col.count()).toBe(3);
       expect(await col.count({ x: { $gt: 1 } })).toBe(2);
+    });
+  });
+});
+
+// ─── Input Validation Guards (issue #552) ────────────────────────────────────
+
+describe("DbClient — input validation guards", () => {
+  let db: DbClient;
+
+  beforeEach(() => {
+    db = new DbClient({
+      appId: "test-validation-" + Math.random().toString(36).slice(2),
+    });
+  });
+
+  afterEach(async () => {
+    await db.dispose();
+  });
+
+  // ── DbClient.collection() ────────────────────────────────────────────────
+
+  describe("collection()", () => {
+    it("should throw DB_INIT_FAILED for an empty string name", () => {
+      expect(() => db.collection("")).toThrow(ZerithDBError);
+      expect(() => db.collection("")).toThrow(
+        expect.objectContaining({ code: ErrorCode.DB_INIT_FAILED })
+      );
+    });
+
+    it("should throw DB_INIT_FAILED for a whitespace-only name", () => {
+      expect(() => db.collection("   ")).toThrow(ZerithDBError);
+      expect(() => db.collection("   ")).toThrow(
+        expect.objectContaining({ code: ErrorCode.DB_INIT_FAILED })
+      );
+    });
+
+    it("should throw DB_INIT_FAILED for a non-string name", () => {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      expect(() => db.collection(null as any)).toThrow(ZerithDBError);
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      expect(() => db.collection(42 as any)).toThrow(
+        expect.objectContaining({ code: ErrorCode.DB_INIT_FAILED })
+      );
+    });
+
+    it("should NOT throw for a valid name", () => {
+      expect(() => db.collection("todos")).not.toThrow();
+    });
+  });
+
+  // ── CollectionClient.insert() ────────────────────────────────────────────
+
+  describe("insert()", () => {
+    it("should throw DB_WRITE_FAILED when document is null", async () => {
+      const col = db.collection<{ text: string }>("guard-insert");
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      await expect(col.insert(null as any)).rejects.toThrow(ZerithDBError);
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      await expect(col.insert(null as any)).rejects.toMatchObject({
+        code: ErrorCode.DB_WRITE_FAILED,
+      });
+    });
+
+    it("should throw DB_WRITE_FAILED when document is undefined", async () => {
+      const col = db.collection<{ text: string }>("guard-insert");
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      await expect(col.insert(undefined as any)).rejects.toThrow(ZerithDBError);
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      await expect(col.insert(undefined as any)).rejects.toMatchObject({
+        code: ErrorCode.DB_WRITE_FAILED,
+      });
+    });
+
+    it("should NOT throw for a valid document", async () => {
+      const col = db.collection<{ text: string }>("guard-insert");
+      await expect(col.insert({ text: "ok" })).resolves.toBeDefined();
+    });
+  });
+
+  // ── CollectionClient.insertMany() ───────────────────────────────────────
+
+  describe("insertMany()", () => {
+    it("should throw DB_WRITE_FAILED for an empty array", async () => {
+      const col = db.collection<{ n: number }>("guard-insert-many");
+      await expect(col.insertMany([])).rejects.toThrow(ZerithDBError);
+      await expect(col.insertMany([])).rejects.toMatchObject({
+        code: ErrorCode.DB_WRITE_FAILED,
+      });
+    });
+
+    it("should throw DB_WRITE_FAILED when array contains null", async () => {
+      const col = db.collection<{ n: number }>("guard-insert-many");
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      await expect(col.insertMany([{ n: 1 }, null as any])).rejects.toThrow(ZerithDBError);
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      await expect(col.insertMany([{ n: 1 }, null as any])).rejects.toMatchObject({
+        code: ErrorCode.DB_WRITE_FAILED,
+      });
+    });
+
+    it("should throw DB_WRITE_FAILED when array contains undefined", async () => {
+      const col = db.collection<{ n: number }>("guard-insert-many");
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      await expect(col.insertMany([undefined as any, { n: 2 }])).rejects.toMatchObject({
+        code: ErrorCode.DB_WRITE_FAILED,
+      });
+    });
+
+    it("should NOT throw for a valid non-empty array", async () => {
+      const col = db.collection<{ n: number }>("guard-insert-many");
+      await expect(col.insertMany([{ n: 1 }, { n: 2 }])).resolves.toHaveLength(2);
+    });
+  });
+
+  // ── CollectionClient.update() ────────────────────────────────────────────
+
+  describe("update()", () => {
+    it("should throw DB_WRITE_FAILED when spec is null", async () => {
+      const col = db.collection<{ v: number }>("guard-update");
+      await col.insert({ v: 1 });
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      await expect(col.update({}, null as any)).rejects.toThrow(ZerithDBError);
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      await expect(col.update({}, null as any)).rejects.toMatchObject({
+        code: ErrorCode.DB_WRITE_FAILED,
+      });
+    });
+
+    it("should throw DB_WRITE_FAILED when spec is undefined", async () => {
+      const col = db.collection<{ v: number }>("guard-update");
+      await col.insert({ v: 1 });
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      await expect(col.update({}, undefined as any)).rejects.toMatchObject({
+        code: ErrorCode.DB_WRITE_FAILED,
+      });
+    });
+
+    it("should throw DB_WRITE_FAILED when spec is an empty object", async () => {
+      const col = db.collection<{ v: number }>("guard-update");
+      await col.insert({ v: 1 });
+      await expect(col.update({}, {})).rejects.toMatchObject({
+        code: ErrorCode.DB_WRITE_FAILED,
+      });
+    });
+
+    it("should throw DB_WRITE_FAILED when $set and $unset are both empty objects", async () => {
+      const col = db.collection<{ v: number }>("guard-update");
+      await col.insert({ v: 1 });
+      await expect(col.update({}, { $set: {}, $unset: {} })).rejects.toMatchObject({
+        code: ErrorCode.DB_WRITE_FAILED,
+      });
+    });
+
+    it("should NOT throw for a valid spec with $set", async () => {
+      const col = db.collection<{ v: number }>("guard-update");
+      await col.insert({ v: 1 });
+      await expect(col.update({ v: 1 }, { $set: { v: 2 } })).resolves.toBe(1);
     });
   });
 });

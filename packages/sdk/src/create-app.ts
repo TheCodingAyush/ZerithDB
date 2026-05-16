@@ -1,4 +1,5 @@
 import type { ZerithDBConfig } from "zerithdb-core";
+import { ZerithDBError, ErrorCode } from "zerithdb-core";
 import { DbClient, CollectionClient } from "./db-client.js";
 import { SyncEngine } from "./sync-engine.js";
 import { AuthManager } from "./auth-manager.js";
@@ -65,7 +66,51 @@ export interface ZerithDBApp {
  * app.sync.enable();
  * ```
  */
+/**
+ * Validates the ZerithDBConfig object before the app is constructed.
+ * Throws {@link ZerithDBError} with {@link ErrorCode.SDK_INVALID_CONFIG} for any invalid field.
+ */
+function validateConfig(config: ZerithDBConfig): void {
+  if (typeof config.appId !== "string" || config.appId.trim() === "") {
+    throw new ZerithDBError(
+      ErrorCode.SDK_INVALID_CONFIG,
+      "config.appId must be a non-empty string."
+    );
+  }
+
+  if (config.sync?.maxPeers !== undefined && config.sync.maxPeers <= 0) {
+    throw new ZerithDBError(
+      ErrorCode.SDK_INVALID_CONFIG,
+      `config.sync.maxPeers must be greater than 0 (got ${config.sync.maxPeers}).`
+    );
+  }
+
+  if (config.sync?.signalingUrl !== undefined) {
+    if (
+      typeof config.sync.signalingUrl !== "string" ||
+      !/^wss?:\/\/.+/.test(config.sync.signalingUrl)
+    ) {
+      throw new ZerithDBError(
+        ErrorCode.SDK_INVALID_CONFIG,
+        `config.sync.signalingUrl must start with ws:// or wss:// (got "${config.sync.signalingUrl}").`
+      );
+    }
+  }
+
+  if (
+    config.network?.reconnectDelay !== undefined &&
+    config.network.reconnectDelay <= 0
+  ) {
+    throw new ZerithDBError(
+      ErrorCode.SDK_INVALID_CONFIG,
+      `config.network.reconnectDelay must be greater than 0 (got ${config.network.reconnectDelay}).`
+    );
+  }
+}
+
 export function createApp(config: ZerithDBConfig): ZerithDBApp {
+  validateConfig(config);
+
   const resolvedConfig: ZerithDBConfig = {
     logLevel: "warn",
     ...config,

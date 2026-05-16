@@ -24,6 +24,12 @@ export class CollectionClient<T extends Record<string, any> = Record<string, any
    * Automatically assigns `_id`, `_createdAt`, and `_updatedAt`.
    */
   async insert(document: T): Promise<InsertResult> {
+    if (document === null || document === undefined) {
+      throw new ZerithDBError(
+        ErrorCode.DB_WRITE_FAILED,
+        `insert() called with null or undefined document in collection "${this.collectionName}".`
+      );
+    }
     const now = Date.now();
     const id = uuidv7();
     const doc: Document<T> = {
@@ -49,6 +55,19 @@ export class CollectionClient<T extends Record<string, any> = Record<string, any
    * Insert multiple documents in a single atomic operation.
    */
   async insertMany(documents: T[]): Promise<InsertResult[]> {
+    if (documents.length === 0) {
+      throw new ZerithDBError(
+        ErrorCode.DB_WRITE_FAILED,
+        `insertMany() called with an empty array in collection "${this.collectionName}".`
+      );
+    }
+    const nullIndex = documents.findIndex((d) => d === null || d === undefined);
+    if (nullIndex !== -1) {
+      throw new ZerithDBError(
+        ErrorCode.DB_WRITE_FAILED,
+        `insertMany() received a null or undefined element at index ${nullIndex} in collection "${this.collectionName}".`
+      );
+    }
     const now = Date.now();
     const docs = documents.map((doc) => ({
       ...doc,
@@ -112,6 +131,21 @@ export class CollectionClient<T extends Record<string, any> = Record<string, any
    * Returns the number of updated documents.
    */
   async update(filter: QueryFilter<T>, spec: UpdateSpec<T>): Promise<number> {
+    if (spec === null || spec === undefined) {
+      throw new ZerithDBError(
+        ErrorCode.DB_WRITE_FAILED,
+        `update() called with a null or undefined spec in collection "${this.collectionName}".`
+      );
+    }
+    if (
+      (spec.$set === undefined || Object.keys(spec.$set).length === 0) &&
+      (spec.$unset === undefined || Object.keys(spec.$unset).length === 0)
+    ) {
+      throw new ZerithDBError(
+        ErrorCode.DB_WRITE_FAILED,
+        `update() called with an empty spec (no $set or $unset) in collection "${this.collectionName}".`
+      );
+    }
     try {
       const matches = await this.find(filter);
       const now = Date.now();
@@ -248,6 +282,12 @@ export class DbClient {
   }
 
   collection<T extends Record<string, any>>(name: string): CollectionClient<T> {
+    if (typeof name !== "string" || name.trim() === "") {
+      throw new ZerithDBError(
+        ErrorCode.DB_INIT_FAILED,
+        `collection() requires a non-empty string name (got ${JSON.stringify(name)}).`
+      );
+    }
     if (!this.collections.has(name)) {
       const table = this.dexie.ensureCollection(name);
       this.collections.set(name, new CollectionClient<T>(table as Table<Document<T>>, name));
