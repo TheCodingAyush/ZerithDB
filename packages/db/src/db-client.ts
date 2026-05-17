@@ -8,6 +8,8 @@ import type {
   UpdateSpec,
 } from "zerithdb-core";
 import { ZerithDBError, ErrorCode } from "zerithdb-core";
+import { wrapIDBOperation } from "./internal/wrap-idb-operation.js";
+import type { BackupExportOptions, BackupSnapshot } from "./backup.js";
 
 /**
  * A handle to a single named collection within the ZerithDB local database.
@@ -24,12 +26,6 @@ export class CollectionClient<T extends Record<string, any> = Record<string, any
    * Automatically assigns `_id`, `_createdAt`, and `_updatedAt`.
    */
   async insert(document: T): Promise<InsertResult> {
-    if (document === null || document === undefined) {
-      throw new ZerithDBError(
-        ErrorCode.DB_WRITE_FAILED,
-        `insert() called with null or undefined document in collection "${this.collectionName}".`
-      );
-    }
     const now = Date.now();
     const id = uuidv7();
     const doc: Document<T> = {
@@ -39,35 +35,20 @@ export class CollectionClient<T extends Record<string, any> = Record<string, any
       _updatedAt: now,
     };
 
-    try {
-      await this.table.add(doc);
-      return { id };
-    } catch (err) {
-      throw new ZerithDBError(
-        ErrorCode.DB_WRITE_FAILED,
-        `Failed to insert into collection "${this.collectionName}"`,
-        { cause: err }
-      );
-    }
+    return wrapIDBOperation(
+      ErrorCode.DB_WRITE_FAILED,
+      `Failed to insert into collection "${this.collectionName}"`,
+      async () => {
+        await this.table.add(doc);
+        return { id };
+      }
+    );
   }
 
   /**
    * Insert multiple documents in a single atomic operation.
    */
   async insertMany(documents: T[]): Promise<InsertResult[]> {
-    if (documents.length === 0) {
-      throw new ZerithDBError(
-        ErrorCode.DB_WRITE_FAILED,
-        `insertMany() called with an empty array in collection "${this.collectionName}".`
-      );
-    }
-    const nullIndex = documents.findIndex((d) => d === null || d === undefined);
-    if (nullIndex !== -1) {
-      throw new ZerithDBError(
-        ErrorCode.DB_WRITE_FAILED,
-        `insertMany() received a null or undefined element at index ${nullIndex} in collection "${this.collectionName}".`
-      );
-    }
     const now = Date.now();
     const docs = documents.map((doc) => ({
       ...doc,
@@ -76,16 +57,14 @@ export class CollectionClient<T extends Record<string, any> = Record<string, any
       _updatedAt: now,
     })) as Document<T>[];
 
-    try {
-      await this.table.bulkAdd(docs);
-      return docs.map((d) => ({ id: d._id }));
-    } catch (err) {
-      throw new ZerithDBError(
-        ErrorCode.DB_WRITE_FAILED,
-        `Failed to bulk insert into collection "${this.collectionName}"`,
-        { cause: err }
-      );
-    }
+    return wrapIDBOperation(
+      ErrorCode.DB_WRITE_FAILED,
+      `Failed to bulk insert into collection "${this.collectionName}"`,
+      async () => {
+        await this.table.bulkAdd(docs);
+        return docs.map((d) => ({ id: d._id }));
+      }
+    );
   }
 
   /**
@@ -99,31 +78,25 @@ export class CollectionClient<T extends Record<string, any> = Record<string, any
    * ```
    */
   async find(filter: QueryFilter<T> = {}): Promise<Document<T>[]> {
-    try {
-      const all = await this.table.toArray();
-      return all.filter((doc) => this.matchesFilter(doc, filter));
-    } catch (err) {
-      throw new ZerithDBError(
-        ErrorCode.DB_READ_FAILED,
-        `Failed to query collection "${this.collectionName}"`,
-        { cause: err }
-      );
-    }
+    return wrapIDBOperation(
+      ErrorCode.DB_READ_FAILED,
+      `Failed to query collection "${this.collectionName}"`,
+      async () => {
+        const all = await this.table.toArray();
+        return all.filter((doc) => this.matchesFilter(doc, filter));
+      }
+    );
   }
 
   /**
    * Find a single document by its `_id`.
    */
   async findById(id: string): Promise<Document<T> | undefined> {
-    try {
-      return await this.table.get(id);
-    } catch (err) {
-      throw new ZerithDBError(
-        ErrorCode.DB_READ_FAILED,
-        `Failed to get document "${id}" from "${this.collectionName}"`,
-        { cause: err }
-      );
-    }
+    return wrapIDBOperation(
+      ErrorCode.DB_READ_FAILED,
+      `Failed to get document "${id}" from "${this.collectionName}"`,
+      () => this.table.get(id)
+    );
   }
 
   /**
@@ -131,35 +104,16 @@ export class CollectionClient<T extends Record<string, any> = Record<string, any
    * Returns the number of updated documents.
    */
   async update(filter: QueryFilter<T>, spec: UpdateSpec<T>): Promise<number> {
-    if (spec === null || spec === undefined) {
-      throw new ZerithDBError(
-        ErrorCode.DB_WRITE_FAILED,
-        `update() called with a null or undefined spec in collection "${this.collectionName}".`
-      );
-    }
-    if (
-      (spec.$set === undefined || Object.keys(spec.$set).length === 0) &&
-      (spec.$unset === undefined || Object.keys(spec.$unset).length === 0)
-    ) {
-      throw new ZerithDBError(
-        ErrorCode.DB_WRITE_FAILED,
-        `update() called with an empty spec (no $set or $unset) in collection "${this.collectionName}".`
-      );
-    }
-    try {
-      const matches = await this.find(filter);
-      const now = Date.now();
-
-      await this.table.bulkPut(matches.map((doc) => this.applyUpdateSpec(doc, spec, now)));
-
-      return matches.length;
-    } catch (err) {
-      throw new ZerithDBError(
-        ErrorCode.DB_WRITE_FAILED,
-        `Failed to update documents in "${this.collectionName}"`,
-        { cause: err }
-      );
-    }
+    return wrapIDBOperation(
+      ErrorCode.DB_WRITE_FAILED,
+      `Failed to update documents in "${this.collectionName}"`,
+      async () => {
+        const matches = await this.find(filter);
+        const now = Date.now();
+        await this.table.bulkPut(matches.map((doc) => this.applyUpdateSpec(doc, spec, now)));
+        return matches.length;
+      }
+    );
   }
 
   /**
@@ -167,32 +121,31 @@ export class CollectionClient<T extends Record<string, any> = Record<string, any
    * Returns the number of deleted documents.
    */
   async delete(filter: QueryFilter<T>): Promise<number> {
-    try {
-      const matches = await this.find(filter);
-      await this.table.bulkDelete(matches.map((d) => d._id));
-      return matches.length;
-    } catch (err) {
-      throw new ZerithDBError(
-        ErrorCode.DB_DELETE_FAILED,
-        `Failed to delete documents from "${this.collectionName}"`,
-        { cause: err }
-      );
-    }
+    return wrapIDBOperation(
+      ErrorCode.DB_DELETE_FAILED,
+      `Failed to delete documents from "${this.collectionName}"`,
+      async () => {
+        const matches = await this.find(filter);
+        await this.table.bulkDelete(matches.map((d) => d._id));
+        return matches.length;
+      }
+    );
   }
 
   /**
    * Delete every document in the collection.
    */
   async clearAll(): Promise<void> {
-    try {
-      await this.table.clear();
-    } catch (err) {
-      throw new ZerithDBError(
-        ErrorCode.DB_DELETE_FAILED,
-        `Failed to clear collection "${this.collectionName}"`,
-        { cause: err }
-      );
-    }
+    return wrapIDBOperation(
+      ErrorCode.DB_DELETE_FAILED,
+      `Failed to clear collection "${this.collectionName}"`,
+      () => this.table.clear()
+    );
+  }
+
+  /** Alias for {@link clearAll} */
+  async clear(): Promise<void> {
+    return this.clearAll();
   }
 
   /**
@@ -230,37 +183,69 @@ export class CollectionClient<T extends Record<string, any> = Record<string, any
         continue;
       }
 
-      const ops = condition as Record<string, any>;
-      if ("$eq" in ops && fieldValue !== ops["$eq"]) return false;
-      if ("$ne" in ops && fieldValue === ops["$ne"]) return false;
-      if ("$gt" in ops && !((fieldValue as any) > (ops["$gt"] as never))) return false;
-      if ("$gte" in ops && !((fieldValue as any) >= (ops["$gte"] as never))) return false;
-      if ("$lt" in ops && !((fieldValue as any) < (ops["$lt"] as never))) return false;
-      if ("$lte" in ops && !((fieldValue as any) <= (ops["$lte"] as never))) return false;
-      if ("$in" in ops && !(ops["$in"] as unknown[]).includes(fieldValue)) return false;
-      if ("$nin" in ops && (ops["$nin"] as unknown[]).includes(fieldValue)) return false;
+      // Distinguish operator objects ({ $gt: 3 }) from plain object values ({ key: "v" }).
+      // Only treat as operators if at least one key starts with "$".
+      const conditions = condition as Record<string, any>;
+      const isOperatorObject = Object.keys(conditions).some((k) => k.startsWith("$"));
+
+      if (!isOperatorObject) {
+        // Deep equality check for plain object / array values
+        if (JSON.stringify(fieldValue) !== JSON.stringify(condition)) return false;
+        continue;
+      }
+
+      if ("$eq" in conditions && fieldValue !== conditions["$eq"]) return false;
+      if ("$ne" in conditions && fieldValue === conditions["$ne"]) return false;
+      if ("$gt" in conditions && !((fieldValue as any) > (conditions["$gt"] as never)))
+        return false;
+      if ("$gte" in conditions && !((fieldValue as any) >= (conditions["$gte"] as never)))
+        return false;
+      if ("$lt" in conditions && !((fieldValue as any) < (conditions["$lt"] as never)))
+        return false;
+      if ("$lte" in conditions && !((fieldValue as any) <= (conditions["$lte"] as never)))
+        return false;
+      if ("$in" in conditions && !(conditions["$in"] as unknown[]).includes(fieldValue))
+        return false;
+      if ("$nin" in conditions && (conditions["$nin"] as unknown[]).includes(fieldValue))
+        return false;
     }
     return true;
   }
 }
 
+/**
+ * Internal Dexie subclass that manages dynamic collection creation.
+ * Collections are added lazily via schema version upgrades.
+ */
 class ZerithDBDexie extends Dexie {
   private readonly tableMap = new Map<string, Table>();
+  private _currentSchema: Record<string, string> = {};
+  private _pendingVersion = 0;
 
   constructor(appId: string) {
     super(`zerithdb_${appId}`);
   }
 
+  /**
+   * Ensure a named collection exists, creating it via a Dexie version
+   * upgrade if it has not been registered yet.
+   *
+   * @param name - The collection name to create or retrieve
+   * @returns The Dexie {@link Table} handle for the collection
+   */
   ensureCollection(name: string): Table {
     if (!this.tableMap.has(name)) {
-      // Dexie requires version upgrade to add tables — we use a dynamic schema pattern
-      const version = (this.verno ?? 0) + 1;
-      const existingTableNames = this.tableMap.keys();
-      const schema: Record<string, string> = { [name]: "_id, _createdAt, _updatedAt" };
-      for (const existingName of existingTableNames) {
-        schema[existingName] = "_id, _createdAt, _updatedAt";
+      this._currentSchema[name] = "_id, _createdAt, _updatedAt";
+
+      // We must increment the version for every new collection added dynamically
+      const nextVersion = Math.max(this.verno, this._pendingVersion) + 1;
+      this._pendingVersion = nextVersion;
+
+      if (this.isOpen()) {
+        this.close();
       }
-      this.version(version).stores(schema);
+
+      this.version(nextVersion).stores(this._currentSchema);
       this.tableMap.set(name, this.table(name));
     }
     // biome-ignore lint: map guarantees this is defined
@@ -274,20 +259,16 @@ class ZerithDBDexie extends Dexie {
  */
 export class DbClient {
   private readonly dexie: ZerithDBDexie;
+  private readonly appId: string;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   private readonly collections = new Map<string, CollectionClient<any>>();
 
   constructor(config: ZerithDBConfig) {
+    this.appId = config.appId;
     this.dexie = new ZerithDBDexie(config.appId);
   }
 
   collection<T extends Record<string, any>>(name: string): CollectionClient<T> {
-    if (typeof name !== "string" || name.trim() === "") {
-      throw new ZerithDBError(
-        ErrorCode.DB_INIT_FAILED,
-        `collection() requires a non-empty string name (got ${String(name)}).`
-      );
-    }
     if (!this.collections.has(name)) {
       const table = this.dexie.ensureCollection(name);
       this.collections.set(name, new CollectionClient<T>(table as Table<Document<T>>, name));
@@ -295,6 +276,59 @@ export class DbClient {
     return this.collections.get(name) as CollectionClient<T>;
   }
 
+  async getMemoryStats(): Promise<{ recordCount: number; collections: Record<string, number> }> {
+    const collections: Record<string, number> = {};
+    let recordCount = 0;
+
+    for (const [name, client] of this.collections) {
+      const count = await client.count();
+      collections[name] = count;
+      recordCount += count;
+    }
+
+    return { recordCount, collections };
+  }
+
+  /**
+   * Returns names of collections that have been opened in this session.
+   */
+  collectionNames(): string[] {
+    return Array.from(this.collections.keys());
+  }
+
+  /**
+   * Returns names of all collections currently stored in IndexedDB.
+   */
+  allCollectionNames(): string[] {
+    return this.dexie.tables.map((t) => t.name);
+  }
+
+  /**
+   * Export all collections to a JSON-serializable snapshot.
+   * If options.collections is omitted, it exports ALL collections found in IndexedDB.
+   */
+  async exportSnapshot(options: BackupExportOptions = {}): Promise<BackupSnapshot> {
+    return wrapIDBOperation(
+      ErrorCode.DB_READ_FAILED,
+      "Failed to export local backup snapshot",
+      async () => {
+        const collectionNames = options.collections ?? this.allCollectionNames();
+        const collections: BackupSnapshot["collections"] = {};
+
+        for (const name of collectionNames) {
+          const table = this.dexie.ensureCollection(name);
+          collections[name] = (await table.toArray()) as Document<Record<string, any>>[];
+        }
+
+        return {
+          format: "zerithdb.local-backup.v1",
+          appId: this.appId,
+          generatedAt: new Date().toISOString(),
+          collections,
+        };
+      }
+    );
+  }
   async dispose(): Promise<void> {
     this.dexie.close();
   }

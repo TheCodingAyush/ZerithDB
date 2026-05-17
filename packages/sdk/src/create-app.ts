@@ -1,6 +1,10 @@
+import { Logger } from "zerithdb-core";
 import type { ZerithDBConfig } from "zerithdb-core";
+import { MemoryCollector, estimateStorageBytes } from "zerithdb-devtools";
 import { ZerithDBError, ErrorCode } from "zerithdb-core";
 import { DbClient, CollectionClient } from "./db-client.js";
+import type { CloudBackupTarget, LocalCloudBackupOptions } from "./db-client.js";
+import { LocalCloudBackupAdapter } from "./db-client.js";
 import { SyncEngine } from "./sync-engine.js";
 import { AuthManager } from "./auth-manager.js";
 import { NetworkManager } from "./network-manager.js";
@@ -34,6 +38,12 @@ export interface ZerithDBApp {
   /** P2P network manager — WebRTC peer connections and signaling */
   network: NetworkManager;
 
+  /**
+   * Create a local cloud backup adapter. The adapter exports configured
+   * IndexedDB collections and uploads the JSON snapshot through the target.
+   */
+  backup(target: CloudBackupTarget, options?: LocalCloudBackupOptions): LocalCloudBackupAdapter;
+
   /** Underlying app configuration */
   config: Readonly<ZerithDBConfig>;
 
@@ -60,57 +70,36 @@ export interface ZerithDBApp {
  * const app = createApp({
  *   appId: "my-todo-app",
  *   sync: { signalingUrl: "wss://signal.zerithdb.dev" },
+ *   debug: { devtools: true },
  * });
  *
  * await app.db("todos").insert({ text: "Ship ZerithDB v1", done: false });
  * app.sync.enable();
  * ```
  */
-/**
- * Validates the ZerithDBConfig object before the app is constructed.
- * Throws {@link ZerithDBError} with {@link ErrorCode.SDK_INVALID_CONFIG} for any invalid field.
- */
-function validateConfig(config: ZerithDBConfig): void {
-  if (config === null || config === undefined || typeof config !== "object") {
-    throw new ZerithDBError(ErrorCode.SDK_INVALID_CONFIG, "config must be a non-null object.");
-  }
 
-  if (typeof config.appId !== "string" || config.appId.trim() === "") {
-    throw new ZerithDBError(
-      ErrorCode.SDK_INVALID_CONFIG,
-      "config.appId must be a non-empty string."
-    );
-  }
-
-  if (config.sync?.maxPeers !== undefined && (typeof config.sync.maxPeers !== "number" || !Number.isFinite(config.sync.maxPeers) || config.sync.maxPeers <= 0)) {
-    throw new ZerithDBError(
-      ErrorCode.SDK_INVALID_CONFIG,
-      `config.sync.maxPeers must be greater than 0 (got ${config.sync.maxPeers}).`
-    );
-  }
-
-  if (config.sync?.signalingUrl !== undefined) {
-    if (
-      typeof config.sync.signalingUrl !== "string" ||
-      !/^wss?:\/\/.+/.test(config.sync.signalingUrl)
-    ) {
-      throw new ZerithDBError(
-        ErrorCode.SDK_INVALID_CONFIG,
-        `config.sync.signalingUrl must start with ws:// or wss:// (got "${config.sync.signalingUrl}").`
-      );
-    }
-  }
-
-  if (config.network?.reconnectDelay !== undefined && (typeof config.network.reconnectDelay !== "number" || !Number.isFinite(config.network.reconnectDelay) || config.network.reconnectDelay <= 0)) {
-    throw new ZerithDBError(
-      ErrorCode.SDK_INVALID_CONFIG,
-      `config.network.reconnectDelay must be greater than 0 (got ${config.network.reconnectDelay}).`
-    );
+function isIndexedDBAvailable(): boolean {
+  try {
+    return typeof indexedDB !== "undefined";
+  } catch {
+    return false;
   }
 }
 
 export function createApp(config: ZerithDBConfig): ZerithDBApp {
-  validateConfig(config);
+  if (!isIndexedDBAvailable()) {
+    throw new ZerithDBError(
+      ErrorCode.SDK_UNSUPPORTED_ENVIRONMENT,
+      "IndexedDB is unavailable in this browser environment. ZerithDB requires IndexedDB support. Try disabling private/incognito restrictions or use a supported browser."
+    );
+  }
+
+  if (!config.appId || config.appId.trim().length === 0) {
+    throw new ZerithDBError(
+      ErrorCode.SDK_INVALID_CONFIG,
+      'createApp requires a non-empty "appId" in config'
+    );
+  }
 
   const resolvedConfig: ZerithDBConfig = {
     logLevel: "warn",
@@ -132,29 +121,58 @@ export function createApp(config: ZerithDBConfig): ZerithDBApp {
     },
   };
 
+  const logger = new Logger(resolvedConfig, "SDK");
+  logger.info("Initializing ZerithDB app", { appId: resolvedConfig.appId });
+
   const auth = new AuthManager(resolvedConfig);
   const db = new DbClient(resolvedConfig);
   const network = new NetworkManager(resolvedConfig, auth);
   const sync = new SyncEngine(resolvedConfig, db, network);
 
-  const collectionCache = new Map<string, CollectionClient<any>>();
+  let memoryCollector: MemoryCollector | null = null;
+  if (resolvedConfig.debug?.devtools === true) {
+    memoryCollector = new MemoryCollector({
+      measureIndexedDB: async () => {
+        const [totalBytes, dbStats] = await Promise.all([
+          estimateStorageBytes(),
+          db.getMemoryStats(),
+        ]);
+        return {
+          totalBytes,
+          recordCount: dbStats.recordCount,
+          collections: dbStats.collections,
+        };
+      },
+      measureWebRTC: () => network.getBufferStats(),
+    });
+    memoryCollector.start();
+  }
+
+  const backupAdapters = new Set<LocalCloudBackupAdapter>();
 
   return {
     config: Object.freeze(resolvedConfig),
 
     db<T extends Record<string, any>>(name: string): CollectionClient<T> {
-      if (!collectionCache.has(name)) {
-        collectionCache.set(name, db.collection(name));
-      }
-      // biome-ignore lint: cache guarantees this is defined
-      return collectionCache.get(name) as CollectionClient<T>;
+      // DbClient already caches collection instances internally —
+      // no need for a second cache layer here.
+      return db.collection<T>(name);
     },
 
     sync,
     auth,
     network,
 
+    backup(target: CloudBackupTarget, options?: LocalCloudBackupOptions): LocalCloudBackupAdapter {
+      const adapter = new LocalCloudBackupAdapter(db, target, options);
+      backupAdapters.add(adapter);
+      return adapter;
+    },
+
     async dispose(): Promise<void> {
+      memoryCollector?.stop();
+      await Promise.all(Array.from(backupAdapters).map((a) => a.stop()));
+      backupAdapters.clear();
       await Promise.all([sync.dispose(), network.dispose(), db.dispose()]);
     },
   };
